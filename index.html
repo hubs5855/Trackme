@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html>
+<head>
+
+<title>TrackMe LK</title>
+
+<link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+<script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+
+<style>
+#map{
+height:100vh;
+}
+</style>
+
+</head>
+
+<body>
+
+<div id="map"></div>
+
+<script>
+
+const SUPABASE_URL="https://dnigrhbebdlwiicjnxnf.supabase.co"
+const SUPABASE_KEY="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImRuaWdyaGJlYmRsd2lpY2pueG5mIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzI5ODE4MzIsImV4cCI6MjA4ODU1NzgzMn0.TE1d8qY2ewfUC7jRzm7_XSdNWjkFnWzk3tkHTM8iRDY"
+
+const client=supabase.createClient(SUPABASE_URL,SUPABASE_KEY)
+
+const map=L.map('map').setView([7.8731,80.7718],7)
+
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{
+maxZoom:19
+}).addTo(map)
+
+let carMarker
+let destinationMarker
+
+const carIcon=L.icon({
+iconUrl:"https://cdn-icons-png.flaticon.com/512/744/744465.png",
+iconSize:[40,40]
+})
+
+async function loadLocation(){
+
+const {data}=await client
+.from("locations")
+.select("*")
+.order("created_at",{ascending:false})
+.limit(1)
+
+if(data && data.length>0){
+
+const lat=data[0].latitude
+const lng=data[0].longitude
+
+if(!carMarker){
+
+carMarker=L.marker([lat,lng],{icon:carIcon}).addTo(map)
+
+}else{
+
+carMarker.setLatLng([lat,lng])
+
+}
+
+map.setView([lat,lng],16)
+
+}
+
+}
+
+async function loadDestination(){
+
+const {data}=await client
+.from("tracking_sessions")
+.select("*")
+.order("created_at",{ascending:false})
+.limit(1)
+
+if(data && data.length>0){
+
+const lat=data[0].destination_latitude
+const lng=data[0].destination_longitude
+
+if(lat && lng){
+
+if(!destinationMarker){
+
+destinationMarker=L.marker([lat,lng]).addTo(map)
+.bindPopup("Destination")
+
+}else{
+
+destinationMarker.setLatLng([lat,lng])
+
+}
+
+}
+
+}
+
+}
+
+loadLocation()
+loadDestination()
+
+setInterval(loadLocation,3000)
+
+</script>
+
+</body>
+</html>
