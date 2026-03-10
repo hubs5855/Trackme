@@ -1,113 +1,92 @@
 <!DOCTYPE html>
 <html>
 <head>
-
-<title>TrackMe LK</title>
-
-<link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
-<script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-
-<style>
-#map{
-height:100vh;
-}
-</style>
-
+    <meta charset="utf-8">
+    <title>Live Tracking - Satellite Mode</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+    <style>
+        body { margin: 0; padding: 0; }
+        #map { height: 100vh; width: 100%; }
+        .info-panel {
+            position: absolute; top: 10px; left: 50px; z-index: 1000;
+            background: rgba(0,0,0,0.7); color: white; padding: 10px;
+            border-radius: 8px; font-family: sans-serif;
+        }
+    </style>
 </head>
-
 <body>
 
+<div class="info-panel" id="status">සම්බන්ධ වෙමින්...</div>
 <div id="map"></div>
 
+<script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js"></script>
+
 <script>
+const supabaseUrl = "https://dnigrhbebdlwiicjnxnf.supabase.co"
+const supabaseKey = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImRuaWdyaGJlYmRsd2lpY2pueG5mIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzI5ODE4MzIsImV4cCI6MjA4ODU1NzgzMn0.TE1d8qY2ewfUC7jRzm7_XSdNWjkFnWzk3tkHTM8iRDY"
+const client = supabase.createClient(supabaseUrl, supabaseKey)
 
-const SUPABASE_URL="https://dnigrhbebdlwiicjnxnf.supabase.co"
-const SUPABASE_KEY="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImRuaWdyaGJlYmRsd2lpY2pueG5mIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzI5ODE4MzIsImV4cCI6MjA4ODU1NzgzMn0.TE1d8qY2ewfUC7jRzm7_XSdNWjkFnWzk3tkHTM8iRDY"
+const urlParams = new URLSearchParams(window.location.search)
+const sessionId = urlParams.get("session")
 
-const client=supabase.createClient(SUPABASE_URL,SUPABASE_KEY)
+// --- සිතියම සකස් කිරීම (Satellite View) ---
+const map = L.map("map").setView([7.8731, 80.7718], 7);
 
-const map=L.map('map').setView([7.8731,80.7718],7)
+const googleSat = L.tileLayer('http://{s}.google.com/vt/lyrs=s,h&x={x}&y={y}&z={z}',{
+    maxZoom: 20,
+    subdomains:['mt0','mt1','mt2','mt3']
+}).addTo(map);
 
-L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{
-maxZoom:19
-}).addTo(map)
+// Icons
+const carIcon = L.icon({ iconUrl: "https://cdn-icons-png.flaticon.com/512/744/744465.png", iconSize: [40, 40] });
+const destIcon = L.icon({ iconUrl: "https://cdn-icons-png.flaticon.com/512/684/684908.png", iconSize: [35, 35] });
 
-let carMarker
-let destinationMarker
+let carMarker, destMarker;
 
-const carIcon=L.icon({
-iconUrl:"https://cdn-icons-png.flaticon.com/512/744/744465.png",
-iconSize:[40,40]
-})
-
-async function loadLocation(){
-
-const {data}=await client
-.from("locations")
-.select("*")
-.order("created_at",{ascending:false})
-.limit(1)
-
-if(data && data.length>0){
-
-const lat=data[0].latitude
-const lng=data[0].longitude
-
-if(!carMarker){
-
-carMarker=L.marker([lat,lng],{icon:carIcon}).addTo(map)
-
-}else{
-
-carMarker.setLatLng([lat,lng])
-
+// 1. ගමනාන්තය ලබා ගැනීම
+async function loadDestination() {
+    if (!sessionId) return;
+    const { data } = await client.from("tracking_sessions").select("*").eq("id", sessionId).single();
+    if (data && data.destination_latitude) {
+        destMarker = L.marker([data.destination_latitude, data.destination_longitude], { icon: destIcon }).addTo(map);
+        destMarker.bindPopup("📍 ගමනාන්තය").openPopup();
+    }
 }
 
-map.setView([lat,lng],16)
+// 2. වත්මන් ස්ථානය ලබා ගැනීම
+async function loadLocation() {
+    if (!sessionId) {
+        document.getElementById("status").innerHTML = "Error: No Session ID found!";
+        return;
+    }
 
+    const { data, error } = await client
+        .from("locations")
+        .select("*")
+        .eq("session_id", sessionId)
+        .order("created_at", { ascending: false })
+        .limit(1);
+
+    if (data && data.length > 0) {
+        const info = data[0];
+        const pos = [info.latitude, info.longitude];
+
+        if (!carMarker) {
+            carMarker = L.marker(pos, { icon: carIcon }).addTo(map);
+            map.setView(pos, 16);
+        } else {
+            carMarker.setLatLng(pos);
+        }
+
+        document.getElementById("status").innerHTML = `🚗 වේගය: ${info.speed || 0} km/h | 🔋 බැටරි: ${info.battery_level}%`;
+        carMarker.bindPopup(`අන්තිමට යාවත්කාලීන කළේ: ${new Date(info.created_at).toLocaleTimeString()}`);
+    }
 }
 
-}
-
-async function loadDestination(){
-
-const {data}=await client
-.from("tracking_sessions")
-.select("*")
-.order("created_at",{ascending:false})
-.limit(1)
-
-if(data && data.length>0){
-
-const lat=data[0].destination_latitude
-const lng=data[0].destination_longitude
-
-if(lat && lng){
-
-if(!destinationMarker){
-
-destinationMarker=L.marker([lat,lng]).addTo(map)
-.bindPopup("Destination")
-
-}else{
-
-destinationMarker.setLatLng([lat,lng])
-
-}
-
-}
-
-}
-
-}
-
-loadLocation()
-loadDestination()
-
-setInterval(loadLocation,3000)
-
+loadDestination();
+loadLocation();
+setInterval(loadLocation, 5000); // තත්පර 5කට වරක් update වේ
 </script>
-
 </body>
 </html>
