@@ -2,24 +2,29 @@
 <html>
 <head>
     <meta charset="utf-8">
-    <title>Live Tracking - Satellite Mode</title>
+    <title>Live Tracking - Satellite with Routing</title>
     <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet-routing-machine/dist/leaflet-routing-machine.css" />
+    
     <style>
         body { margin: 0; padding: 0; }
         #map { height: 100vh; width: 100%; }
         .info-panel {
             position: absolute; top: 10px; left: 50px; z-index: 1000;
-            background: rgba(0,0,0,0.7); color: white; padding: 10px;
-            border-radius: 8px; font-family: sans-serif;
+            background: rgba(0,0,0,0.8); color: white; padding: 12px;
+            border-radius: 8px; font-family: sans-serif; box-shadow: 0 2px 10px rgba(0,0,0,0.5);
         }
+        /* Routing පැනලය හැංගීමට */
+        .leaflet-routing-container { display: none !important; }
     </style>
 </head>
 <body>
 
-<div class="info-panel" id="status">සම්බන්ධ වෙමින්...</div>
+<div class="info-panel" id="status">දත්ත ලබා ගනිමින්...</div>
 <div id="map"></div>
 
 <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet-routing-machine/dist/leaflet-routing-machine.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js"></script>
 
 <script>
@@ -30,38 +35,50 @@ const client = supabase.createClient(supabaseUrl, supabaseKey)
 const urlParams = new URLSearchParams(window.location.search)
 const sessionId = urlParams.get("session")
 
-// --- සිතියම සකස් කිරීම (Satellite View) ---
+// සිතියම (Satellite View)
 const map = L.map("map").setView([7.8731, 80.7718], 7);
-
-const googleSat = L.tileLayer('http://{s}.google.com/vt/lyrs=s,h&x={x}&y={y}&z={z}',{
-    maxZoom: 20,
-    subdomains:['mt0','mt1','mt2','mt3']
+L.tileLayer('http://{s}.google.com/vt/lyrs=s,h&x={x}&y={y}&z={z}',{
+    maxZoom: 20, subdomains:['mt0','mt1','mt2','mt3']
 }).addTo(map);
 
-// Icons
 const carIcon = L.icon({ iconUrl: "https://cdn-icons-png.flaticon.com/512/744/744465.png", iconSize: [40, 40] });
 const destIcon = L.icon({ iconUrl: "https://cdn-icons-png.flaticon.com/512/684/684908.png", iconSize: [35, 35] });
 
-let carMarker, destMarker;
+let carMarker, destMarker, routingControl;
+let dLat, dLng; // Destination දත්ත තබා ගැනීමට
 
-// 1. ගමනාන්තය ලබා ගැනීම
+// 1. පාර ඇඳීමේ function එක
+function updateRoute(riderLat, riderLng, targetLat, targetLng) {
+    if (routingControl) { map.removeControl(routingControl); }
+    
+    routingControl = L.Routing.control({
+        waypoints: [L.latLng(riderLat, riderLng), L.latLng(targetLat, targetLng)],
+        lineOptions: { styles: [{ color: '#3388ff', weight: 6, opacity: 0.8 }] },
+        createMarker: function() { return null; },
+        addWaypoints: false,
+        show: false
+    }).addTo(map);
+}
+
+// 2. ගමනාන්තය ලබා ගැනීම
 async function loadDestination() {
     if (!sessionId) return;
     const { data } = await client.from("tracking_sessions").select("*").eq("id", sessionId).single();
     if (data && data.destination_latitude) {
-        destMarker = L.marker([data.destination_latitude, data.destination_longitude], { icon: destIcon }).addTo(map);
-        destMarker.bindPopup("📍 ගමනාන්තය").openPopup();
+        dLat = data.destination_latitude;
+        dLng = data.destination_longitude;
+        if (!destMarker) {
+            destMarker = L.marker([dLat, dLng], { icon: destIcon }).addTo(map);
+            destMarker.bindPopup("📍 ගමනාන්තය");
+        }
     }
 }
 
-// 2. වත්මන් ස්ථානය ලබා ගැනීම
+// 3. රයිඩර්ගේ ස්ථානය ලබා ගැනීම සහ පාර update කිරීම
 async function loadLocation() {
-    if (!sessionId) {
-        document.getElementById("status").innerHTML = "Error: No Session ID found!";
-        return;
-    }
+    if (!sessionId) return;
 
-    const { data, error } = await client
+    const { data } = await client
         .from("locations")
         .select("*")
         .eq("session_id", sessionId)
@@ -70,23 +87,27 @@ async function loadLocation() {
 
     if (data && data.length > 0) {
         const info = data[0];
-        const pos = [info.latitude, info.longitude];
+        const rLat = info.latitude;
+        const rLng = info.longitude;
 
         if (!carMarker) {
-            carMarker = L.marker(pos, { icon: carIcon }).addTo(map);
-            map.setView(pos, 16);
+            carMarker = L.marker([rLat, rLng], { icon: carIcon }).addTo(map);
+            map.setView([rLat, rLng], 15);
         } else {
-            carMarker.setLatLng(pos);
+            carMarker.setLatLng([rLat, rLng]);
+        }
+
+        // ගමනාන්තය තිබේ නම් පාර අඳින්න
+        if (dLat && dLng) {
+            updateRoute(rLat, rLng, dLat, dLng);
         }
 
         document.getElementById("status").innerHTML = `🚗 වේගය: ${info.speed || 0} km/h | 🔋 බැටරි: ${info.battery_level}%`;
-        carMarker.bindPopup(`අන්තිමට යාවත්කාලීන කළේ: ${new Date(info.created_at).toLocaleTimeString()}`);
     }
 }
 
-loadDestination();
-loadLocation();
-setInterval(loadLocation, 5000); // තත්පර 5කට වරක් update වේ
+loadDestination().then(() => loadLocation());
+setInterval(loadLocation, 5000);
 </script>
 </body>
 </html>
