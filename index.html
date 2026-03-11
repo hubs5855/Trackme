@@ -2,19 +2,19 @@
 <html>
 <head>
     <meta charset="utf-8">
-    <title>Live Tracking - Satellite with Routing</title>
+    <title>Live Tracking - Smooth Rotation</title>
     <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
     <link rel="stylesheet" href="https://unpkg.com/leaflet-routing-machine/dist/leaflet-routing-machine.css" />
-    
     <style>
         body { margin: 0; padding: 0; }
         #map { height: 100vh; width: 100%; }
         .info-panel {
             position: absolute; top: 10px; left: 50px; z-index: 1000;
-            background: rgba(0,0,0,0.8); color: white; padding: 12px;
-            border-radius: 8px; font-family: sans-serif; box-shadow: 0 2px 10px rgba(0,0,0,0.5);
+            background: rgba(0,0,0,0.85); color: white; padding: 12px;
+            border-radius: 8px; font-family: sans-serif;
         }
-        /* Routing පැනලය හැංගීමට */
+        /* වාහනය ගමන් කරන විට ඇනිමේෂන් එක ස්මූත් කිරීමට */
+        .leaflet-marker-icon { transition: transform 0.5s linear, top 0.5s linear, left 0.5s linear; }
         .leaflet-routing-container { display: none !important; }
     </style>
 </head>
@@ -24,6 +24,7 @@
 <div id="map"></div>
 
 <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/leaflet-rotatedmarker@0.2.0/leaflet.rotatedMarker.min.js"></script>
 <script src="https://unpkg.com/leaflet-routing-machine/dist/leaflet-routing-machine.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js"></script>
 
@@ -35,79 +36,82 @@ const client = supabase.createClient(supabaseUrl, supabaseKey)
 const urlParams = new URLSearchParams(window.location.search)
 const sessionId = urlParams.get("session")
 
-// සිතියම (Satellite View)
 const map = L.map("map").setView([7.8731, 80.7718], 7);
 L.tileLayer('http://{s}.google.com/vt/lyrs=s,h&x={x}&y={y}&z={z}',{
     maxZoom: 20, subdomains:['mt0','mt1','mt2','mt3']
 }).addTo(map);
 
-const carIcon = L.icon({ iconUrl: "https://cdn-icons-png.flaticon.com/512/744/744465.png", iconSize: [40, 40] });
+const carIcon = L.icon({ 
+    iconUrl: "https://cdn-icons-png.flaticon.com/512/744/744465.png", 
+    iconSize: [40, 40],
+    iconAnchor: [20, 20] // මැදින් කැරකීමට
+});
+
 const destIcon = L.icon({ iconUrl: "https://cdn-icons-png.flaticon.com/512/684/684908.png", iconSize: [35, 35] });
 
 let carMarker, destMarker, routingControl;
-let dLat, dLng; // Destination දත්ත තබා ගැනීමට
+let dLat, dLng;
+let lastAngle = 0; // පරණ දිශාව මතක තබා ගැනීමට
 
-// 1. පාර ඇඳීමේ function එක
 function updateRoute(riderLat, riderLng, targetLat, targetLng) {
     if (routingControl) { map.removeControl(routingControl); }
-    
     routingControl = L.Routing.control({
         waypoints: [L.latLng(riderLat, riderLng), L.latLng(targetLat, targetLng)],
         lineOptions: { styles: [{ color: '#3388ff', weight: 6, opacity: 0.8 }] },
         createMarker: function() { return null; },
-        addWaypoints: false,
-        show: false
+        addWaypoints: false, show: false
     }).addTo(map);
 }
 
-// 2. ගමනාන්තය ලබා ගැනීම
+// වාහනය හැරෙන කෝණය (Bearing) ගණනය කිරීම
+function calculateHeading(lat1, lon1, lat2, lon2) {
+    const dLon = (lon2 - lon1) * Math.PI / 180;
+    const y = Math.sin(dLon) * Math.cos(lat2 * Math.PI / 180);
+    const x = Math.cos(lat1 * Math.PI / 180) * Math.sin(lat2 * Math.PI / 180) -
+              Math.sin(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.cos(dLon);
+    return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+}
+
 async function loadDestination() {
     if (!sessionId) return;
     const { data } = await client.from("tracking_sessions").select("*").eq("id", sessionId).single();
-    if (data && data.destination_latitude) {
+    if (data) {
         dLat = data.destination_latitude;
         dLng = data.destination_longitude;
         if (!destMarker) {
             destMarker = L.marker([dLat, dLng], { icon: destIcon }).addTo(map);
-            destMarker.bindPopup("📍 ගමනාන්තය");
         }
     }
 }
 
-// 3. රයිඩර්ගේ ස්ථානය ලබා ගැනීම සහ පාර update කිරීම
 async function loadLocation() {
     if (!sessionId) return;
-
-    const { data } = await client
-        .from("locations")
-        .select("*")
-        .eq("session_id", sessionId)
-        .order("created_at", { ascending: false })
-        .limit(1);
+    const { data } = await client.from("locations").select("*").eq("session_id", sessionId).order("created_at", { ascending: false }).limit(2);
 
     if (data && data.length > 0) {
         const info = data[0];
-        const rLat = info.latitude;
-        const rLng = info.longitude;
+        const newPos = [info.latitude, info.longitude];
+
+        // වාහනය හරවන කෝණය හොයාගැනීම (පරණ ලොකේෂන් එක සහ අලුත් ලොකේෂන් එක අතර)
+        if (data.length > 1) {
+            lastAngle = calculateHeading(data[1].latitude, data[1].longitude, info.latitude, info.longitude);
+        }
 
         if (!carMarker) {
-            carMarker = L.marker([rLat, rLng], { icon: carIcon }).addTo(map);
-            map.setView([rLat, rLng], 15);
+            carMarker = L.marker(newPos, { icon: carIcon, rotationAngle: lastAngle }).addTo(map);
+            map.setView(newPos, 17);
         } else {
-            carMarker.setLatLng([rLat, rLng]);
+            carMarker.setRotationAngle(lastAngle); // කැරකවීම
+            carMarker.setLatLng(newPos); // ගමන් කිරීම
         }
 
-        // ගමනාන්තය තිබේ නම් පාර අඳින්න
-        if (dLat && dLng) {
-            updateRoute(rLat, rLng, dLat, dLng);
-        }
-
+        if (dLat && dLng) updateRoute(info.latitude, info.longitude, dLat, dLng);
         document.getElementById("status").innerHTML = `🚗 වේගය: ${info.speed || 0} km/h | 🔋 බැටරි: ${info.battery_level}%`;
     }
 }
 
 loadDestination().then(() => loadLocation());
-setInterval(loadLocation, 5000);
+setInterval(loadLocation, 4000);
 </script>
 </body>
 </html>
